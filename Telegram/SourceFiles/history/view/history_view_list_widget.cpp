@@ -34,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_message.h"
 #include "history/view/history_view_service_message.h"
 #include "history/view/history_view_cursor_state.h"
+#include "history/view/history_view_selection_modifier.h"
 #include "history/view/history_view_translate_tracker.h"
 #include "history/view/history_view_read_metrics_tracker.h"
 #include "history/view/history_view_add_poll_option.h"
@@ -1757,6 +1758,12 @@ void ListWidget::applyUpdatedScrollState() {
 		&& Ui::ReleaseItemRevealLift(_itemRevealLift)) {
 		revealItemsCallback();
 	}
+	if (_context == Context::History
+		&& _itemsKnownTillEnd
+		&& atNewestEdge()
+		&& isVisible()) {
+		checkActivation();
+	}
 	checkMoveToOtherViewer();
 }
 
@@ -3280,25 +3287,12 @@ int ListWidget::resizeGetHeight(int newWidth) {
 	}
 	const auto collapseGapTotal = collapseGapsTotal();
 	const auto about = aboutView();
-	const auto aboutAboveHistory = about
-		&& about->aboveHistory();
 	if (about && about->view()) {
 		about->height = about->view()->resizeGetHeight(newWidth);
 	} else if (about) {
 		about->top = about->height = 0;
 	}
 	setItemsTop(countItemsTop());
-	if (about && about->view()) {
-		if (aboutAboveHistory) {
-			about->top = std::min(
-				_itemsTop - about->height,
-				std::max(0, (_minHeight - about->height) / 2));
-		} else {
-			about->top = std::max(
-				std::max(0, (_minHeight - about->height) / 2),
-				_itemsTop + _itemsHeight + collapseGapTotal);
-		}
-	}
 	if (_emptyInfo) {
 		_emptyInfo->setVisible(isEmpty());
 	}
@@ -4311,13 +4305,13 @@ void ListWidget::keyPressEvent(QKeyEvent *e) {
 		&& !showCopyRestriction()
 		&& (_widgetSelection->has() || !hasCopyRestrictionForSelected())) {
 		copySelectedText(true);
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	} else if (key == Qt::Key_E
 		&& e->modifiers().testFlag(Qt::ControlModifier)
 		&& !showCopyRestriction()
 		&& !hasCopyRestrictionForSelected()) {
 		TextUtilities::SetClipboardText(getSelectedText(), QClipboard::FindBuffer);
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 	} else if (e == QKeySequence::Delete || key == Qt::Key_Backspace) {
 		_delegate->listDeleteRequest();
 	} else if (KeyboardTextSelection::IsExtendKey(key)
@@ -5323,7 +5317,7 @@ void ListWidget::mouseActionStart(
 				pressElement->selectionFromStates(
 					_mouseTextAnchor,
 					dragState,
-					_mouseSelectType));
+					HistoryView::MouseTextSelectType(_mouseSelectType)));
 			_mouseAction = MouseAction::Selecting;
 			mouseActionUpdate();
 			_trippleClickStartTime = crl::now();
@@ -5832,7 +5826,7 @@ void ListWidget::mouseActionUpdate() {
 					view->selectionFromStates(
 						_mouseTextAnchor,
 						dragState,
-						_mouseSelectType));
+						HistoryView::MouseTextSelectType(_mouseSelectType)));
 				clearDragSelection();
 			} else if (_pressState.itemId) {
 				updateDragSelection();
@@ -5989,6 +5983,11 @@ std::unique_ptr<QMimeData> ListWidget::prepareDrag() {
 }
 
 void ListWidget::performDrag() {
+	// Fades started below must tick inside the drag's nested event loop.
+	Ui::Animations::Manager::SetScheduleWithInvokeQueued(true);
+	const auto guard = gsl::finally([] {
+		Ui::Animations::Manager::SetScheduleWithInvokeQueued(false);
+	});
 	if (auto mimeData = prepareDrag()) {
 		// This call enters event loop and can destroy any QObject.
 		if (_reactionsManager) {
@@ -6046,12 +6045,24 @@ int ListWidget::countItemsTop() const {
 }
 
 void ListWidget::setItemsTop(int top) {
-	if (_itemsTop == top) {
-		return;
-	} else if (_thanosController) {
-		_thanosController->shiftGaps(top - _itemsTop);
+	if (_itemsTop != top) {
+		if (_thanosController) {
+			_thanosController->shiftGaps(top - _itemsTop);
+		}
+		_itemsTop = top;
 	}
-	_itemsTop = top;
+	const auto about = aboutView();
+	if (about && about->view()) {
+		if (about->aboveHistory()) {
+			about->top = std::min(
+				_itemsTop - about->height,
+				std::max(0, (_minHeight - about->height) / 2));
+		} else {
+			about->top = std::max(
+				std::max(0, (_minHeight - about->height) / 2),
+				_itemsTop + _itemsHeight + collapseGapsTotal());
+		}
+	}
 }
 
 void ListWidget::collapseGapsUpdated() {

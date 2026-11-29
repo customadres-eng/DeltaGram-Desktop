@@ -23,39 +23,26 @@ constexpr auto kVersion = 2;
 using namespace details;
 
 struct BuiltInDc {
-	int id;
-	const char *ip;
-	int port;
+	int id = 0;
+	const char *ip = nullptr;
+	int port = 0;
 };
 
 const BuiltInDc kBuiltInDcs[] = {
-	// DeltaGram's public server. Every DC id is served from this endpoint;
-	// addresses advertised by servers or saved configs are ignored below.
+	// The DeltaGram server has a single DC. Never merge Telegram endpoints.
 	{ 2, "150.241.69.39", 2398 },
 };
 
-// DeltaGram is an IPv4-only deployment: advertising the official Telegram IPv6
-// endpoints would send the client to a foreign network, so no IPv6 options are
-// registered at all (see constructFromBuiltIn).
-
-const char *kTestPublicRSAKeys[] = { "\
+// The public half of the active DeltaGram server RSA identity. Both client
+// environments bootstrap to the DeltaGram endpoint rather than Telegram DCs.
+const char *kDeltaGramPublicRSAKeys[] = { "\
 -----BEGIN RSA PUBLIC KEY-----\n\
-MIIBCgKCAQEAyMEdY1aR+sCR3ZSJrtztKTKqigvO/vBfqACJLZtS7QMgCGXJ6XIR\n\
-yy7mx66W0/sOFa7/1mAZtEoIokDP3ShoqF4fVNb6XeqgQfaUHd8wJpDWHcR2OFwv\n\
-plUUI1PLTktZ9uW2WE23b+ixNwJjJGwBDJPQEQFBE+vfmH0JP503wr5INS1poWg/\n\
-j25sIWeYPHYeOrFp/eXaqhISP6G+q2IeTaWTXpwZj4LzXq5YOpk4bYEQ6mvRq7D1\n\
-aHWfYmlEGepfaYR8Q0YqvvhYtMte3ITnuSJs171+GDqpdKcSwHnd6FudwGO4pcCO\n\
-j4WcDuXc2CTHgH8gFTNhp/Y8/SpDOhvn9QIDAQAB\n\
------END RSA PUBLIC KEY-----" };
-
-const char *kPublicRSAKeys[] = { "\
------BEGIN RSA PUBLIC KEY-----\n\
-MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n\
-5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n\
-62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/\n\
-+aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9\n\
-t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n\
-5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n\
+MIIBCgKCAQEAxF//0M0+/5PzgdNagTX+J+dJgr75ZCTuiG8i4x7YwmJF+jiOGCjm\n\
+7X7BLCaMc1+hOZYDL3+Gvle/AKykW1qouaCJMVx/H+2l8LFXLelZ2PLawTb8A7Bl\n\
+TqWzL3db5BugMNWziL9TuhR8In1bwKY07QVpR9in5zjAsAGLBk+mGt0DnVyMf1Xo\n\
+p2lLCFNmm0F4ykcAeaLCCIPbGWddliLY8xEEhI4GO2l1U3kZMwIOdOnAGJFtgUAo\n\
+Te+FHR6F1s9adCVZB1teL/hf9R+WmekJwygVz0MYEH7y6U49T45+/W7OF6X6g0W0\n\
+j1uSSrsY4qN7twxbTad9zdGZ7ys+9v+PuQIDAQAB\n\
 -----END RSA PUBLIC KEY-----" };
 
 } // namespace
@@ -121,9 +108,7 @@ bool DcOptions::ValidateSecret(bytes::const_span secret) {
 }
 
 void DcOptions::readBuiltInPublicKeys() {
-	const auto builtin = (_environment == Environment::Test)
-		? gsl::make_span(kTestPublicRSAKeys)
-		: gsl::make_span(kPublicRSAKeys);
+	const auto builtin = gsl::make_span(kDeltaGramPublicRSAKeys);
 	for (const auto key : builtin) {
 		const auto keyBytes = bytes::make_span(key, strlen(key));
 		auto parsed = RSAPublicKey(keyBytes);
@@ -159,50 +144,16 @@ void DcOptions::constructFromBuiltIn() {
 			).arg(entry.ip
 			).arg(entry.port));
 	}
+
 }
 
 void DcOptions::processFromList(
 		const QVector<MTPDcOption> &options,
 		bool overwrite) {
-	if (options.empty() || _immutable) {
-		return;
-	}
-
-	auto data = [&] {
-		if (overwrite) {
-			return base::flat_map<DcId, std::vector<Endpoint>>();
-		}
-		ReadLocker lock(this);
-		return _data;
-	}();
-	for (auto &mtpOption : options) {
-		if (mtpOption.type() != mtpc_dcOption) {
-			LOG(("Wrong type in DcOptions: %1").arg(mtpOption.type()));
-			continue;
-		}
-
-		const auto &option = mtpOption.c_dcOption();
-		auto dcId = option.vid().v;
-		auto flags = option.vflags().v;
-		auto ip = std::string(
-			option.vip_address().v.constData(),
-			option.vip_address().v.size());
-		auto port = option.vport().v;
-		auto secret = bytes::make_vector(option.vsecret().value_or_empty());
-		ApplyOneOption(data, dcId, flags, ip, port, secret);
-	}
-
-	const auto difference = [&] {
-		WriteLocker lock(this);
-		auto result = CountOptionsDifference(_data, data);
-		if (!result.empty()) {
-			_data = std::move(data);
-		}
-		return result;
-	}();
-	for (const auto dcId : difference) {
-		_changed.fire_copy(dcId);
-	}
+	// Server and cached config must not redirect a DeltaGram client to a
+	// Telegram DC. The single built-in endpoint is the routing authority.
+	(void)options;
+	(void)overwrite;
 }
 
 void DcOptions::setFromList(const MTPVector<MTPDcOption> &options) {
@@ -214,49 +165,8 @@ void DcOptions::addFromList(const MTPVector<MTPDcOption> &options) {
 }
 
 void DcOptions::addFromOther(DcOptions &&options) {
-	if (this == &options || _immutable) {
-		return;
-	}
-
-	auto idsChanged = std::vector<DcId>();
-	{
-		ReadLocker lock(&options);
-		if (options._data.empty()) {
-			return;
-		}
-
-		idsChanged.reserve(options._data.size());
-		{
-			WriteLocker lock(this);
-			const auto changed = [&](const std::vector<Endpoint> &list) {
-				auto result = false;
-				for (const auto &endpoint : list) {
-					const auto dcId = endpoint.id;
-					const auto flags = endpoint.flags;
-					const auto &ip = endpoint.ip;
-					const auto port = endpoint.port;
-					const auto &secret = endpoint.secret;
-					if (applyOneGuarded(dcId, flags, ip, port, secret)) {
-						result = true;
-					}
-				}
-				return result;
-			};
-			for (const auto &item : base::take(options._data)) {
-				if (changed(item.second)) {
-					idsChanged.push_back(item.first);
-				}
-			}
-			for (auto &item : options._cdnPublicKeys) {
-				for (auto &entry : item.second) {
-					_cdnPublicKeys[item.first].insert(std::move(entry));
-				}
-			}
-		}
-	}
-	for (const auto dcId : idsChanged) {
-		_changed.fire_copy(dcId);
-	}
+	// Legacy fallback config may contain Telegram DCs from an older install.
+	(void)options;
 }
 
 void DcOptions::constructAddOne(
@@ -265,8 +175,12 @@ void DcOptions::constructAddOne(
 		const std::string &ip,
 		int port,
 		const bytes::vector &secret) {
-	WriteLocker lock(this);
-	applyOneGuarded(BareDcId(id), flags, ip, port, secret);
+	// Do not let special-config DNS or legacy settings add external endpoints.
+	(void)id;
+	(void)flags;
+	(void)ip;
+	(void)port;
+	(void)secret;
 }
 
 bool DcOptions::applyOneGuarded(
@@ -282,28 +196,21 @@ bool DcOptions::ApplyOneOption(
 		base::flat_map<DcId, std::vector<Endpoint>> &data,
 		DcId dcId,
 		Flags flags,
-		const std::string &,
-		int,
+		const std::string &ip,
+		int port,
 		const bytes::vector &secret) {
-	// DeltaGram is served from a single host: every DC id is routed to the
-	// built-in endpoint, so the client can't migrate to a foreign Telegram DC.
-	const auto &builtIn = kBuiltInDcs[0];
-	const auto host = std::string(builtIn.ip);
-	const auto fixedPort = builtIn.port;
 	auto i = data.find(dcId);
 	if (i != data.cend()) {
 		for (auto &endpoint : i->second) {
-			if (endpoint.ip == host
-				&& endpoint.port == fixedPort
-				&& endpoint.flags.value() == flags.value()) {
+			if (endpoint.ip == ip && endpoint.port == port) {
 				return false;
 			}
 		}
-		i->second.emplace_back(dcId, flags, host, fixedPort, secret);
+		i->second.emplace_back(dcId, flags, ip, port, secret);
 	} else {
 		data.emplace(dcId, std::vector<Endpoint>(
 			1,
-			Endpoint(dcId, flags, host, fixedPort, secret)));
+			Endpoint(dcId, flags, ip, port, secret)));
 	}
 	return true;
 }
@@ -391,7 +298,7 @@ QByteArray DcOptions::serialize() const {
 		count += keysInDc.second.size();
 	}
 	struct SerializedPublicKey {
-		DcId dcId;
+		DcId dcId = 0;
 		bytes::vector n;
 		bytes::vector e;
 	};
@@ -469,6 +376,7 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 
 	WriteLocker lock(this);
 	_data.clear();
+	auto discarded = 0;
 	for (auto i = 0; i != count; ++i) {
 		qint32 id = 0, flags = 0, port = 0, ipSize = 0;
 		stream >> id >> flags >> port >> ipSize;
@@ -504,12 +412,7 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 			return false;
 		}
 
-		applyOneGuarded(
-			DcId(id),
-			Flags::from_raw(flags),
-			ip,
-			port,
-			secret);
+		++discarded;
 	}
 
 	// Read CDN config
@@ -538,6 +441,23 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 				return false;
 			}
 		}
+	}
+	// Parsing the old settings preserves the remainder of the config and
+	// tdata, but none of its endpoints are trusted for new connections.
+	_data.clear();
+	for (const auto &entry : kBuiltInDcs) {
+		applyOneGuarded(
+			entry.id,
+			Flag::f_static | 0,
+			entry.ip,
+			entry.port,
+			{});
+	}
+	if (discarded) {
+		LOG(("MTP Info: ignored %1 saved DC endpoints; using DeltaGram DC 2 %2:%3"
+			).arg(discarded
+			).arg(kBuiltInDcs[0].ip
+			).arg(kBuiltInDcs[0].port));
 	}
 	return true;
 }

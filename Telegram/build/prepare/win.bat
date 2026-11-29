@@ -2,7 +2,7 @@
 
 set "FullScriptPath=%~dp0"
 
-python -u %FullScriptPath%prepare.py %*
+python %FullScriptPath%prepare.py %*
 if %errorlevel% neq 0 goto error
 
 exit /b

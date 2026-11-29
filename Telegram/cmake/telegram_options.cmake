@@ -6,10 +6,8 @@
 
 option(TDESKTOP_API_TEST "Use test API credentials." OFF)
 option(TDESKTOP_BUILD_UPDATE_TESTS "Build the focused update verification test." OFF)
-# DeltaGram: the fork ships its own API credentials so a plain configure.bat
-# build (and the GitHub Actions workflow) works without extra flags.
-set(TDESKTOP_API_ID "34122536" CACHE STRING "Provide 'api_id' for the Telegram API access.")
-set(TDESKTOP_API_HASH "8353c14fb75e19919d62f8e74432c51e" CACHE STRING "Provide 'api_hash' for the Telegram API access.")
+set(TDESKTOP_API_ID "0" CACHE STRING "Provide 'api_id' for the Telegram API access.")
+set(TDESKTOP_API_HASH "" CACHE STRING "Provide 'api_hash' for the Telegram API access.")
 
 if (TDESKTOP_API_TEST)
     set(TDESKTOP_API_ID 17349)
@@ -123,4 +121,21 @@ if (NOT TDESKTOP_CANARY_COMMIT STREQUAL "")
 endif()
 if (NOT TDESKTOP_CANARY_PUBLIC_CHANNEL STREQUAL "")
     target_compile_definitions(Telegram PRIVATE TDESKTOP_CANARY_PUBLIC_CHANNEL=${TDESKTOP_CANARY_PUBLIC_CHANNEL})
+endif()
+
+if (APPLE)
+    # lib_base still calls deprecated launch-services and IOKit APIs.
+    target_compile_options(lib_base PRIVATE -Wno-error=deprecated-declarations)
+    # lib_webrtc still lists capture devices with deprecated AVFoundation calls.
+    target_compile_options(lib_webrtc PRIVATE -Wno-error=deprecated-declarations)
+    # rpl::variable's [this] capture goes unused in some instantiations.
+    target_compile_options(lib_rpl INTERFACE -Wno-error=unused-lambda-capture)
+    # These macOS integration sources still call deprecated system APIs.
+    set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/platform/mac/current_geo_location_mac.mm
+        ${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/platform/mac/file_utilities_mac.mm
+        ${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/platform/mac/notifications_manager_mac.mm
+        ${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/platform/mac/notifications_manager_mac_un.mm
+        ${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/platform/mac/specific_mac.mm
+        PROPERTIES COMPILE_OPTIONS -Wno-error=deprecated-declarations)
 endif()
