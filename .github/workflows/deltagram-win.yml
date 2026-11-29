@@ -157,6 +157,7 @@ jobs:
 
       - name: Inspect restored libraries.
         run: |
+          if not exist "%LibrariesPath%" mkdir "%LibrariesPath%"
           echo === pkgconfig ===
           if exist "%LibrariesPath%\local\lib\pkgconfig" dir /B "%LibrariesPath%\local\lib\pkgconfig"
           echo === local\lib ===
